@@ -1,6 +1,7 @@
 /**
  * Headless Chromium + playwright-extra stealth for enrichment page-fetch fallback.
- * SSRF / YouTube / extractMainText are handled by enrichment-page-fetch.mjs wrappers.
+ * Callers must pass assertSafeUrl so every navigation/request hop is SSRF-checked
+ * (Playwright follows redirects automatically; initial-URL-only checks are insufficient).
  */
 
 import { createRequire } from "node:module";
@@ -94,7 +95,30 @@ async function getBrowser() {
 }
 
 /**
+ * Abort any Playwright request whose URL fails assertSafeUrl (covers redirect hops).
+ * @param {import('playwright').BrowserContext} context
+ * @param {(url: string) => Promise<unknown>} assertSafeUrl
+ */
+export async function attachPlaywrightSsrfGuard(context, assertSafeUrl) {
+  if (typeof assertSafeUrl !== "function") {
+    throw new Error("attachPlaywrightSsrfGuard requires assertSafeUrl");
+  }
+  await context.route("**/*", async (route) => {
+    const reqUrl = route.request().url();
+    try {
+      await assertSafeUrl(reqUrl);
+    } catch {
+      await route.abort("blockedbyclient");
+      return;
+    }
+    await route.continue();
+  });
+}
+
+/**
  * Fetch page HTML with stealth Chromium.
+ * @param {string} url
+ * @param {{ timeoutMs?: number, assertSafeUrl?: (url: string) => Promise<unknown> }} [options]
  * @returns {Promise<{ html: string, finalUrl: string }>}
  */
 export async function playwrightStealthFetch(url, options = {}) {
@@ -102,10 +126,17 @@ export async function playwrightStealthFetch(url, options = {}) {
     return { html: "", finalUrl: String(url || "") };
   }
 
-  budget.used += 1;
+  const assertSafeUrl = options.assertSafeUrl;
+  if (typeof assertSafeUrl !== "function") {
+    throw new Error("playwrightStealthFetch requires assertSafeUrl");
+  }
+
   const timeoutMs = Math.max(3000, Number(options.timeoutMs || defaultTimeoutMs()));
   const target = String(url || "").trim();
   if (!target) return { html: "", finalUrl: "" };
+
+  await assertSafeUrl(target);
+  budget.used += 1;
 
   const browser = await getBrowser();
   const context = await browser.newContext({
@@ -115,15 +146,24 @@ export async function playwrightStealthFetch(url, options = {}) {
   });
   const page = await context.newPage();
   try {
+    await attachPlaywrightSsrfGuard(context, assertSafeUrl);
     await page.goto(target, {
       waitUntil: "domcontentloaded",
       timeout: timeoutMs,
     });
     // Brief settle for client-rendered review bodies
     await new Promise((r) => setTimeout(r, Math.min(1500, Math.floor(timeoutMs / 10))));
-    const html = await page.content();
     const finalUrl = page.url() || target;
+    try {
+      await assertSafeUrl(finalUrl);
+    } catch {
+      return { html: "", finalUrl };
+    }
+    const html = await page.content();
     return { html: String(html || ""), finalUrl };
+  } catch {
+    // Aborted document navigations (blocked redirect hop) surface as goto failures.
+    return { html: "", finalUrl: target };
   } finally {
     await page.close().catch(() => {});
     await context.close().catch(() => {});
