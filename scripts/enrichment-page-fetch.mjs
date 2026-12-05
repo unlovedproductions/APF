@@ -828,6 +828,8 @@ async function tryPlaywrightStealthFallback(source, rawJson, options = {}) {
       timeoutMs: options.stealthTimeoutMs
         || Math.max(Number(options.timeoutMs || 0), 15000)
         || 15000,
+      // Hop-by-hop SSRF guard — Playwright follows redirects inside Chromium.
+      assertSafeUrl: assertSafeFetchUrl,
     });
     const contentText = extractMainText(fetched.html, options.textLimit || 8000);
     if (contentText.length < 80) return null;
