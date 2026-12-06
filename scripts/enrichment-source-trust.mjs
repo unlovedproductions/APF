@@ -345,20 +345,22 @@ export function extractCompetitorCandidatesFromHits(hits = [], product = {}, opt
 export function normalizeSuggestedCompetitors(product, competitors, allowedCandidates = null) {
   const vendor = String(product.vendor || "").trim().toLowerCase();
   const productName = String(product.name || "").trim().toLowerCase();
-  const allowedProvided = Array.isArray(allowedCandidates);
-  const allowedList = allowedProvided
+  // Empty array must NOT act as a hard allowlist — finalizeBrief / workers often
+  // pass [] when no catalog rivals were found; treating that as "allow nothing"
+  // wipes stored / LLM suggested competitors on every re-enrich.
+  const allowedList = Array.isArray(allowedCandidates)
     ? allowedCandidates
       .map((c) => cleanCompetitorName(typeof c === "string" ? c : c?.name))
       .filter(Boolean)
     : [];
-  const allowed = allowedProvided
+  const allowed = allowedList.length
     ? new Set(allowedList.map((c) => c.toLowerCase()))
     : null;
 
   const fromBrief = (Array.isArray(competitors) ? competitors : [])
     .map((c) => cleanCompetitorName(typeof c === "string" ? c : c?.name))
     .filter(Boolean);
-  const merged = allowedProvided ? [...allowedList, ...fromBrief] : fromBrief;
+  const merged = allowed ? [...allowedList, ...fromBrief] : fromBrief;
 
   const cleaned = merged
     .filter((c) => !vendor || c.toLowerCase() !== vendor)

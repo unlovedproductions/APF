@@ -145,7 +145,11 @@ export function finalizeBrief(product, brief, sources = [], options = {}) {
     ? brief.recommended_content_style
     : inferredStyle;
 
-  const competitorCandidates = options.competitorCandidates || [];
+  const rawCompetitorCandidates = options.competitorCandidates;
+  const competitorCandidates = Array.isArray(rawCompetitorCandidates)
+    && rawCompetitorCandidates.length
+    ? rawCompetitorCandidates
+    : null;
   const suggested_competitors = normalizeSuggestedCompetitors(
     product,
     brief.suggested_competitors,
