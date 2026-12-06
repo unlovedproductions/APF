@@ -9,6 +9,7 @@ import {
   reconcileBuyerPriceWithCart,
   resolveExportProductName,
   resolveProductCategory,
+  needsDigistoreCategoryRefresh,
   resolveProductName,
   sanitizeBuyerPrice,
 } from "../scripts/digistore24-detail-extractor.mjs";
@@ -73,6 +74,15 @@ describe("digistore24 detail extractor", () => {
         name: "NEW: The Self-Sufficient Backyard Book (printed)",
       }),
     ).toBe("Books");
+
+    expect(needsDigistoreCategoryRefresh(
+      { name: "CircO2 Nitric Oxide Booster Supplements", category: "Digistore24 Marketplace" },
+      [{ title: "Earn 60% Commission Promoting CircO2 Nitric Oxide Booster Supplements - health" }],
+    )).toBe(true);
+    expect(needsDigistoreCategoryRefresh(
+      { name: "CircO2 Nitric Oxide Booster Supplements", category: "Health" },
+      [],
+    )).toBe(false);
   });
 
   it("scrubs marketplace vendor names", () => {

@@ -173,6 +173,30 @@ describe("enrichment source trust", () => {
     expect(candidates.some((c) => /PureWell/i.test(c.name))).toBe(true);
   });
 
+  it("prefers catalog rivals and drops cross-niche catalog names from SERP", () => {
+    const fromCatalog = extractCompetitorCandidatesFromHits(
+      [],
+      { name: "Joseph's Well – Blockbuster Offer From Top Diamond Vendor Book (printed)" },
+      { catalogMatches: [{ name: "NEW: The Self-Sufficient Backyard Book (printed)" }] },
+    );
+    expect(fromCatalog.map((c) => c.name)).toEqual([
+      "NEW: The Self-Sufficient Backyard Book (printed)",
+    ]);
+
+    const fromSerp = extractCompetitorCandidatesFromHits(
+      [{ title: "Serger course vs Advanced Amino Formula Supplements", url: "https://example.com/vs" }],
+      { name: "The Number 1 Serger and Overlocker Online Sewing Course" },
+      { excludeNames: ["Advanced Amino Formula Supplements"] },
+    );
+    expect(fromSerp.some((c) => /Amino/i.test(c.name))).toBe(false);
+
+    expect(normalizeSuggestedCompetitors(
+      { name: "Joseph's Well – Blockbuster Offer From Top Diamond Vendor Book (printed)" },
+      ["Advanced Amino Formula Supplements"],
+      [{ name: "NEW: The Self-Sufficient Backyard Book (printed)" }],
+    )).toEqual(["NEW: The Self-Sufficient Backyard Book (printed)"]);
+  });
+
   it("extends evidence coverage with independent review flags", () => {
     const coverage = evidenceCoverageFromSources(
       [

@@ -150,3 +150,11 @@
 - Faithfulness: buyer-price mismatch **0%** (0/5) · grounded **100% (1/1)** · entity mismatch **61.6% (217/352)** · competitor empty **50%** · rival prices n/a (name-only)
 - Residual: all `products.category` still `Digistore24 Marketplace` (catalog rivals leak until category is real); 5/10 prices quarantined to offer page; stored SERP junk still inflates entity mismatch
 - Snapshot: [`2026-09-08_dqs-snapshot.md`](2026-09-08_dqs-snapshot.md) · notes: [`2026-09-08_round22.md`](2026-09-08_round22.md)
+
+## Round 23 (real categories + prune/backfill)
+
+- `pnpm digistore:refresh-names` now writes inferred niches: Health ×4, Downloads ×2, Books ×2, Home & Garden ×1, Courses ×1 (0 marketplace placeholders).
+- Soft-pruned **276** thin orphans (`--days 0 --apply`). All-source rich **16.2% → 40.8%**. HT rich **23.8% → 42.7%**. Video-claim gate still FAIL.
+- Backfill no longer bumps confidence to 60. Catalog rivals are same-category SKUs only (unique niches stay empty). Competitor empty **50% → 20%**.
+- Live DQS **2026-09-11T12:19Z**: hygiene **95** · entity mismatch **59.8%** · price mismatch **0%** · grounded **1/1**.
+- Snapshot: [`2026-09-11_dqs-snapshot.md`](2026-09-11_dqs-snapshot.md) · notes: [`2026-09-11_round23.md`](2026-09-11_round23.md)

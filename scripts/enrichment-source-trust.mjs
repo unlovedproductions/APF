@@ -293,20 +293,30 @@ export function extractCompetitorNamesFromText(text, product = {}) {
 export function extractCompetitorCandidatesFromHits(hits = [], product = {}, options = {}) {
   const vendor = String(product.vendor || options.vendor || "").trim().toLowerCase();
   const productName = String(product.name || "").trim().toLowerCase();
+  const exclude = new Set(
+    (options.excludeNames || [])
+      .map((n) => cleanCompetitorName(n).toLowerCase())
+      .filter(Boolean),
+  );
   const seen = new Set();
   const out = [];
 
-  const push = (name, source_url = "") => {
+  const push = (name, source_url = "", { fromCatalog = false } = {}) => {
     const cleaned = cleanCompetitorName(name);
     const key = cleaned.toLowerCase();
     if (!cleaned || seen.has(key)) return;
     if (vendor && key === vendor) return;
     if (productName && key === productName) return;
     if (isMarketplaceOrSyntheticCompetitor(cleaned)) return;
-    if (!looksLikeProductPhrase(cleaned)) return;
+    if (!fromCatalog && exclude.has(key)) return;
+    if (!fromCatalog && !looksLikeProductPhrase(cleaned)) return;
     seen.add(key);
     out.push(source_url ? { name: cleaned, source_url } : { name: cleaned });
   };
+
+  for (const row of options.catalogMatches || []) {
+    push(row.name || row, "", { fromCatalog: true });
+  }
 
   for (const hit of hits) {
     const hay = `${hit.title || ""} ${hit.snippet || ""}`;
@@ -329,31 +339,32 @@ export function extractCompetitorCandidatesFromHits(hits = [], product = {}, opt
     }
   }
 
-  for (const row of options.catalogMatches || []) {
-    push(row.name || row, "");
-  }
-
   return out.slice(0, 8);
 }
 
 export function normalizeSuggestedCompetitors(product, competitors, allowedCandidates = null) {
   const vendor = String(product.vendor || "").trim().toLowerCase();
   const productName = String(product.name || "").trim().toLowerCase();
-  const allowed = Array.isArray(allowedCandidates) && allowedCandidates.length
-    ? new Set(
-      allowedCandidates
-        .map((c) => cleanCompetitorName(typeof c === "string" ? c : c?.name).toLowerCase())
-        .filter(Boolean),
-    )
+  const allowedProvided = Array.isArray(allowedCandidates);
+  const allowedList = allowedProvided
+    ? allowedCandidates
+      .map((c) => cleanCompetitorName(typeof c === "string" ? c : c?.name))
+      .filter(Boolean)
+    : [];
+  const allowed = allowedProvided
+    ? new Set(allowedList.map((c) => c.toLowerCase()))
     : null;
 
-  const cleaned = (Array.isArray(competitors) ? competitors : [])
+  const fromBrief = (Array.isArray(competitors) ? competitors : [])
     .map((c) => cleanCompetitorName(typeof c === "string" ? c : c?.name))
-    .filter(Boolean)
+    .filter(Boolean);
+  const merged = allowedProvided ? [...allowedList, ...fromBrief] : fromBrief;
+
+  const cleaned = merged
     .filter((c) => !vendor || c.toLowerCase() !== vendor)
     .filter((c) => !productName || c.toLowerCase() !== productName)
     .filter((c) => !isMarketplaceOrSyntheticCompetitor(c))
-    .filter((c) => looksLikeProductPhrase(c))
+    .filter((c) => allowed || looksLikeProductPhrase(c))
     .filter((c) => !allowed || allowed.has(c.toLowerCase()));
 
   const deduped = [];

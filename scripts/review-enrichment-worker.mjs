@@ -1509,6 +1509,7 @@ async function processJob(conn, job) {
   }
 
   let catalogMatches = [];
+  let excludeNames = [];
   try {
     const category = product.category || "";
     if (category && !isMarketplaceCategoryPlaceholder(category)) {
@@ -1525,17 +1526,30 @@ async function processJob(conn, job) {
         LIMIT 25
       `, [product.id, category]);
       catalogMatches = rows || [];
+      const [cross] = await conn.query(`
+        SELECT name FROM products
+        WHERE id <> ? AND platform=? AND name IS NOT NULL AND name <> ''
+          AND category IS NOT NULL AND category <> '' AND category <> ?
+        LIMIT 50
+      `, [product.id, product.platform || "digistore24", category]);
+      excludeNames = (cross || []).map((r) => r.name);
     }
   } catch {
     catalogMatches = [];
+    excludeNames = [];
   }
 
+  const realCategory = Boolean(
+    product.category && !isMarketplaceCategoryPlaceholder(product.category),
+  );
   const competitorCandidates = attachCompetitorBuyerPrices(
-    extractCompetitorCandidatesFromHits(
-      [...competitorHits, ...sources],
-      enrichProduct,
-      { vendorMaterials, catalogMatches, vendor: creatorVendor || product.vendor },
-    ),
+    realCategory
+      ? (catalogMatches || []).map((row) => ({ name: row.name || row }))
+      : extractCompetitorCandidatesFromHits(
+        [...competitorHits, ...sources],
+        enrichProduct,
+        { vendorMaterials, catalogMatches, excludeNames, vendor: creatorVendor || product.vendor },
+      ),
     [...competitorHits, ...sources],
   );
 

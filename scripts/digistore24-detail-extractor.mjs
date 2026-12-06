@@ -97,6 +97,19 @@ export function resolveProductCategory({
   return inferProductCategory(name, title, ...materialTitles);
 }
 
+/** True when products.category is a marketplace placeholder and vendor/name text yields a real niche. */
+export function needsDigistoreCategoryRefresh(product = {}, vendorMaterials = []) {
+  const current = clean(product?.category || "", 255);
+  if (!isMarketplaceCategoryPlaceholder(current)) return false;
+  const resolved = resolveProductCategory({
+    category: current,
+    name: product?.name || "",
+    title: product?.title || "",
+    vendorMaterials,
+  });
+  return Boolean(resolved && !isMarketplaceCategoryPlaceholder(resolved));
+}
+
 export function resolveProductName(extractedTitle, listingText, platformProductId) {
   for (const candidate of [extractedTitle, listingText]) {
     const value = clean(candidate, 255);

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Refresh Digistore products.name from vendor materials when still a marketplace placeholder.
+ * Refresh Digistore products.name and placeholder categories from vendor materials.
  *
  * Usage:
  *   pnpm digistore:refresh-names
@@ -12,8 +12,11 @@ import path from "node:path";
 import mysql from "mysql2/promise";
 import {
   isMarketplaceBrandName,
+  isMarketplaceCategoryPlaceholder,
+  needsDigistoreCategoryRefresh,
   needsDigistoreNameRefresh,
   resolveExportProductName,
+  resolveProductCategory,
 } from "./digistore24-detail-extractor.mjs";
 
 function loadEnv(file = ".env") {
@@ -52,7 +55,7 @@ async function main() {
   try {
     const params = [];
     let sql = `
-      SELECT id, name, platformProductId, affiliateLink
+      SELECT id, name, category, platformProductId, affiliateLink
       FROM products
       WHERE platform='digistore24'
     `;
@@ -64,33 +67,59 @@ async function main() {
     const [products] = await conn.query(sql, params);
 
     const updates = [];
+    const categoryUpdates = [];
     let placeholders = 0;
     let commissionTitles = 0;
+    let categoryPlaceholders = 0;
     for (const product of products) {
       const [materials] = await conn.query(
         `SELECT title, source_type FROM product_vendor_materials WHERE product_id=? ORDER BY id ASC`,
         [product.id],
       );
       if (isMarketplaceBrandName(product.name)) placeholders += 1;
+      if (isMarketplaceCategoryPlaceholder(product.category)) categoryPlaceholders += 1;
       if (needsDigistoreNameRefresh(product, materials || []) && /^earn\s+\d+%?\s*commission\s+promoting\b/i.test(String(product.name || ""))) {
         commissionTitles += 1;
       }
-      if (!needsDigistoreNameRefresh(product, materials || [])) continue;
+      if (needsDigistoreNameRefresh(product, materials || [])) {
+        const resolved = resolveExportProductName(product, materials || []);
+        if (resolved && !isMarketplaceBrandName(resolved) && resolved !== product.name) {
+          updates.push({
+            id: product.id,
+            from: product.name,
+            to: String(resolved).slice(0, 255),
+            materials: (materials || []).length,
+          });
 
-      const resolved = resolveExportProductName(product, materials || []);
-      if (!resolved || isMarketplaceBrandName(resolved) || resolved === product.name) continue;
+          if (!dryRun) {
+            await conn.query(
+              `UPDATE products SET name=?, lastUpdatedAt=NOW() WHERE id=? AND platform='digistore24'`,
+              [String(resolved).slice(0, 255), product.id],
+            );
+            product.name = String(resolved).slice(0, 255);
+          }
+        }
+      }
 
-      updates.push({
-        id: product.id,
-        from: product.name,
-        to: String(resolved).slice(0, 255),
-        materials: (materials || []).length,
+      if (!needsDigistoreCategoryRefresh(product, materials || [])) continue;
+      const resolvedCategory = resolveProductCategory({
+        category: product.category,
+        name: product.name,
+        vendorMaterials: materials || [],
       });
+      if (!resolvedCategory || isMarketplaceCategoryPlaceholder(resolvedCategory) || resolvedCategory === product.category) {
+        continue;
+      }
 
+      categoryUpdates.push({
+        id: product.id,
+        from: product.category,
+        to: resolvedCategory,
+      });
       if (!dryRun) {
         await conn.query(
-          `UPDATE products SET name=?, lastUpdatedAt=NOW() WHERE id=? AND platform='digistore24'`,
-          [String(resolved).slice(0, 255), product.id],
+          `UPDATE products SET category=?, lastUpdatedAt=NOW() WHERE id=? AND platform='digistore24'`,
+          [resolvedCategory, product.id],
         );
       }
     }
@@ -100,8 +129,11 @@ async function main() {
       placeholders,
       commission_titles: commissionTitles,
       updated: updates.length,
+      category_placeholders: categoryPlaceholders,
+      categories_updated: categoryUpdates.length,
       dry_run: dryRun,
       updates,
+      category_updates: categoryUpdates,
     }, null, 2));
   } finally {
     await conn.end();

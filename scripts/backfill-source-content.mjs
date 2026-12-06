@@ -13,8 +13,9 @@ import {
   enrichSourceContent,
   selectPageFetchCandidates,
 } from "./enrichment-page-fetch.mjs";
-import { classifySourceHost } from "./enrichment-source-trust.mjs";
-import { finalizeBrief } from "./enrichment-brief-finalize.mjs";
+import { classifySourceHost, extractCompetitorCandidatesFromHits } from "./enrichment-source-trust.mjs";
+import { isMarketplaceCategoryPlaceholder } from "./digistore24-detail-extractor.mjs";
+import { attachCompetitorBuyerPrices, finalizeBrief } from "./enrichment-brief-finalize.mjs";
 
 function loadEnv(file = ".env") {
   if (!fs.existsSync(file)) return;
@@ -143,7 +144,7 @@ async function main() {
       }
 
       const [mats] = await conn.query(
-        `SELECT id FROM product_vendor_materials WHERE product_id=? LIMIT 1`,
+        `SELECT id, title, source_type FROM product_vendor_materials WHERE product_id=?`,
         [product.id],
       );
       const [briefs] = await conn.query(
@@ -152,6 +153,41 @@ async function main() {
       );
       const briefRow = briefs[0];
       if (!briefRow || dryRun) continue;
+
+      let catalogMatches = [];
+      let excludeNames = [];
+      const category = product.category || "";
+      if (category && !isMarketplaceCategoryPlaceholder(category)) {
+        const [rows] = await conn.query(`
+          SELECT name
+          FROM products
+          WHERE id <> ?
+            AND name IS NOT NULL
+            AND name <> ''
+            AND category = ?
+          ORDER BY lastUpdatedAt DESC
+          LIMIT 25
+        `, [product.id, category]);
+        catalogMatches = rows || [];
+        const [cross] = await conn.query(`
+          SELECT name FROM products
+          WHERE id <> ? AND platform='digistore24' AND name IS NOT NULL AND name <> ''
+            AND category IS NOT NULL AND category <> '' AND category <> ?
+          LIMIT 50
+        `, [product.id, category]);
+        excludeNames = (cross || []).map((r) => r.name);
+      }
+      const realCategory = Boolean(category && !isMarketplaceCategoryPlaceholder(category));
+      const competitorCandidates = attachCompetitorBuyerPrices(
+        realCategory
+          ? (catalogMatches || []).map((row) => ({ name: row.name || row }))
+          : extractCompetitorCandidatesFromHits(
+            sources,
+            product,
+            { vendorMaterials: mats || [], catalogMatches, excludeNames },
+          ),
+        sources,
+      );
 
       const before = Number(briefRow.confidence_score || 0);
       const finalized = finalizeBrief(
@@ -171,7 +207,7 @@ async function main() {
           suggested_competitors: parseJson(briefRow.suggested_competitors, []),
           price_display: briefRow.price_display,
           price_comparison: briefRow.price_comparison,
-          confidence_score: Math.max(before, 60),
+          confidence_score: before,
         },
         sources,
         {
@@ -182,18 +218,27 @@ async function main() {
             const tier = classifySourceHost(host).tier;
             return tier === "review" || tier === "scam_advisor";
           }),
+          competitorCandidates,
         },
       );
       const after = Number(finalized.confidence_score || before);
-      if (after !== before || finalized.evidence_coverage) {
-        await conn.query(
-          `UPDATE product_review_briefs
-           SET confidence_score=?, evidence_coverage=?, updated_at=NOW()
-           WHERE product_id=?`,
-          [after, JSON.stringify(finalized.evidence_coverage || {}), product.id],
-        );
-        summary.conf_updates.push({ id: product.id, from: before, to: after });
-      }
+      await conn.query(
+        `UPDATE product_review_briefs
+         SET confidence_score=?, evidence_coverage=?, suggested_competitors=?, updated_at=NOW()
+         WHERE product_id=?`,
+        [
+          after,
+          JSON.stringify(finalized.evidence_coverage || {}),
+          JSON.stringify(finalized.suggested_competitors || []),
+          product.id,
+        ],
+      );
+      summary.conf_updates.push({
+        id: product.id,
+        from: before,
+        to: after,
+        rivals: (finalized.suggested_competitors || []).length,
+      });
       console.log(
         `[${product.id}] ${product.name.slice(0, 48)} attempted=${candidates.length} `
         + `successes≈${successes} conf ${before}→${after}`,
