@@ -211,6 +211,66 @@ async function upsertSource(conn, s) {
   );
 }
 
+/**
+ * Enrich one product with Trustpilot Business Units API reviews (upserts sources).
+ * Returns source rows with content_text for in-process brief merge.
+ */
+export async function collectTrustpilotSourcesForProduct(conn, product, options = {}) {
+  const apiKey = options.apiKey
+    || process.env.TRUSTPILOT_API_KEY
+    || process.env.TRUSTPILOT_APIKEY
+    || "";
+  if (!apiKey || !product?.id) return [];
+
+  const maxReviews = Math.max(1, Number(options.maxReviews || 12) || 12);
+  const query = String(product.name || "").replace(/\s+/g, " ").trim();
+  if (!query || /^(Digistore24?|Marketplace)$/i.test(query)) return [];
+
+  const units = await searchBusinessUnit(apiKey, query);
+  await sleep(200);
+  const ranked = units
+    .map((u) => ({ unit: u, score: scoreBusinessUnit(u, product.name) }))
+    .sort((a, b) => b.score - a.score);
+  const best = ranked[0];
+  if (!best || best.score < 2) return [];
+
+  const unit = best.unit;
+  const cursors = options.persistCursor === false ? {} : loadCursors();
+  const cursorKey = `${product.id}:${unit.id}`;
+  const startToken = cursors[cursorKey]?.nextPageToken || "";
+  const out = [];
+  let nextPageToken = startToken;
+
+  const gen = paginateReviews(apiKey, unit.id, { startToken, maxReviews });
+  let step = await gen.next();
+  while (!step.done) {
+    const review = step.value;
+    const source = reviewToSource(product, review, unit);
+    const bodyLen = String(source.raw_json?.content_text || "").length;
+    if (bodyLen >= 50) {
+      if (options.dryRun !== true) {
+        await upsertSource(conn, source);
+      }
+      out.push(source);
+    }
+    step = await gen.next();
+  }
+  nextPageToken = step.value?.nextPageToken || "";
+
+  if (options.persistCursor !== false && options.dryRun !== true) {
+    cursors[cursorKey] = {
+      product_id: product.id,
+      business_unit_id: unit.id,
+      identifying: unit.name?.identifying || null,
+      nextPageToken,
+      updated_at: new Date().toISOString(),
+    };
+    saveCursors(cursors);
+  }
+
+  return out;
+}
+
 async function main() {
   const apply = hasFlag("--apply");
   const dryRun = hasFlag("--dry-run") || !apply;
@@ -238,7 +298,6 @@ async function main() {
   }
 
   const conn = await mysql.createConnection(process.env.DATABASE_URL);
-  const cursors = loadCursors();
 
   let sql = `SELECT id, name, vendor, platform FROM products WHERE platform = ?`;
   const params = [platform];
@@ -265,97 +324,30 @@ async function main() {
   const summary = [];
 
   for (const product of products) {
-    const query = String(product.name || "").replace(/\s+/g, " ").trim();
-    let units = [];
     try {
-      units = await searchBusinessUnit(apiKey, query);
-      await sleep(200);
-    } catch (err) {
-      console.error(`[${product.id}] search failed:`, err.message);
-      summary.push({ product_id: product.id, error: err.message });
-      continue;
-    }
-
-    const ranked = units
-      .map((u) => ({ unit: u, score: scoreBusinessUnit(u, product.name) }))
-      .sort((a, b) => b.score - a.score);
-    const best = ranked[0];
-    if (!best || best.score < 2) {
-      console.log(`[${product.id}] no usable business unit for "${query}"`);
+      const sources = await collectTrustpilotSourcesForProduct(conn, product, {
+        apiKey,
+        maxReviews,
+        dryRun,
+        persistCursor: !dryRun,
+      });
       summary.push({
         product_id: product.id,
         name: product.name,
-        matched: null,
-        reviews: 0,
+        upserted: sources.length,
+        matched: sources.length > 0,
       });
-      continue;
-    }
-
-    const unit = best.unit;
-    const cursorKey = `${product.id}:${unit.id}`;
-    const startToken = cursors[cursorKey]?.nextPageToken || "";
-    console.log(
-      `[${product.id}] unit=${unit.id} identifying=${unit.name?.identifying} score=${best.score} resume=${Boolean(startToken)}`,
-    );
-
-    let upserted = 0;
-    let skippedThin = 0;
-    let nextPageToken = startToken;
-
-    try {
-      const gen = paginateReviews(apiKey, unit.id, { startToken, maxReviews });
-      let step = await gen.next();
-      while (!step.done) {
-        const review = step.value;
-        const source = reviewToSource(product, review, unit);
-        const bodyLen = String(source.raw_json.content_text || "").length;
-        if (bodyLen < 50) {
-          skippedThin += 1;
-        } else if (dryRun) {
-          upserted += 1;
-          if (upserted <= 2) {
-            console.log(
-              `  dry ${source.url} stars=${source.raw_json.stars} len=${bodyLen}`,
-            );
-          }
-        } else {
-          await upsertSource(conn, source);
-          upserted += 1;
-        }
-        step = await gen.next();
+      if (sources.length === 0) {
+        console.log(`[${product.id}] no usable Trustpilot reviews for "${product.name}"`);
+      } else {
+        console.log(`[${product.id}] Trustpilot sources=${sources.length}`);
       }
-      nextPageToken = step.value?.nextPageToken || "";
     } catch (err) {
-      console.error(`[${product.id}] reviews failed:`, err.message);
-      summary.push({
-        product_id: product.id,
-        business_unit_id: unit.id,
-        error: err.message,
-      });
-      continue;
+      console.error(`[${product.id}] Trustpilot failed:`, err.message);
+      summary.push({ product_id: product.id, error: err.message });
     }
-
-    cursors[cursorKey] = {
-      product_id: product.id,
-      business_unit_id: unit.id,
-      identifying: unit.name?.identifying || null,
-      nextPageToken,
-      updated_at: new Date().toISOString(),
-    };
-
-    summary.push({
-      product_id: product.id,
-      name: product.name,
-      business_unit_id: unit.id,
-      identifying: unit.name?.identifying,
-      match_score: best.score,
-      upserted,
-      skipped_thin: skippedThin,
-      next_page: Boolean(nextPageToken),
-    });
   }
 
-  if (!dryRun) saveCursors(cursors);
   await conn.end();
   console.log(JSON.stringify({ summary }, null, 2));
 }

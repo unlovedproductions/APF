@@ -6,14 +6,17 @@ import {
   directReviewSiteCandidates,
   evidenceCoverageFromSources,
   extractCompetitorCandidatesFromHits,
+  reviewSiteUrlsFromHits,
   extractCompetitorNamesFromText,
   filterGroundedSignals,
   filterReviewSourcesForAccuracy,
   isAffiliateVideoPitch,
+  isMarketplacePlatformReview,
   isProbeTitleSignal,
   isVendorSalesCopy,
   normalizeSuggestedCompetitors,
   looksPhysicalRetailCategory,
+  productNameTokenMatch,
   reviewSourcePassesEntityLock,
   shortSearchProductName,
   signalGroundedInText,
@@ -89,18 +92,34 @@ describe("enrichment source trust", () => {
     });
     expect(probes.length).toBeGreaterThan(0);
     expect(probes.length).toBeLessThanOrEqual(12);
-    expect(probes.every((p) => p.raw_json?.direct_probe === true)).toBe(true);
-    expect(probes.some((p) => /trustpilot\.com/.test(p.url))).toBe(true);
+    expect(probes.some((p) => /trustpilot\.com\/search/.test(p.url))).toBe(true);
+    expect(probes.findIndex((p) => /trustpilot\.com\/search/.test(p.url)))
+      .toBeLessThan(probes.findIndex((p) => /trustpilot\.com\/review\//.test(p.url)));
     expect(probes.some((p) => /sitejabber\.com/.test(p.url))).toBe(true);
     expect(probes.some((p) => /reddit\.com/.test(p.url))).toBe(true);
     expect(slugifyForReviewUrl("Joseph's Well")).toBe("josephs-well");
 
-    const digistoreProbes = directReviewSiteCandidates(
+    const withPrefer = directReviewSiteCandidates(
       { name: "Joseph's Well", vendor: "Acme Labs" },
-      { max: 12 },
+      {
+        max: 12,
+        preferUrls: [{ url: "https://www.trustpilot.com/review/josephs-well.com", title: "BU" }],
+      },
     );
-    expect(digistoreProbes.length).toBeGreaterThanOrEqual(probes.length);
-    expect(digistoreProbes.length).toBeLessThanOrEqual(12);
+    expect(withPrefer[0].url).toContain("trustpilot.com/review/josephs-well.com");
+    expect(withPrefer[0].raw_json?.direct_probe).toBe(false);
+  });
+
+  it("extracts review-host URLs from SERP hits", () => {
+    const rows = reviewSiteUrlsFromHits([
+      { url: "https://www.trustpilot.com/review/acme.com", title: "Acme reviews", snippet: "3.2" },
+      { url: "https://www.example.com/blog", title: "Ignore", snippet: "" },
+      { url: "https://www.sitejabber.com/reviews/acme", title: "Sitejabber", snippet: "ok" },
+    ]);
+    expect(rows.map((r) => r.url)).toEqual([
+      "https://www.trustpilot.com/review/acme.com",
+      "https://www.sitejabber.com/reviews/acme",
+    ]);
   });
 
   it("caps digistore and competitor query counts", () => {
@@ -198,11 +217,29 @@ describe("enrichment source trust", () => {
   });
 
   it("extends evidence coverage with independent review flags", () => {
-    const coverage = evidenceCoverageFromSources(
+    const emptyProbe = evidenceCoverageFromSources(
       [
         {
           url: "https://www.trustpilot.com/review/example",
           source_type: "review",
+          raw_json: { direct_probe: true },
+        },
+      ],
+      { resolved_product_name: "Joseph's Well", has_vendor_material: true },
+    );
+    expect(emptyProbe.has_independent_review).toBe(false);
+    expect(emptyProbe.independent_review_host_hits).toBe(1);
+
+    const coverage = evidenceCoverageFromSources(
+      [
+        {
+          url: "https://www.trustpilot.com/review/josephs-well.com",
+          source_type: "review",
+          title: "Joseph's Well reviews",
+          snippet: "Customers report slow shipping and unclear refund timing after purchase of Joseph's Well.",
+          raw_json: {
+            content_text: "Joseph's Well buyers report slow shipping and unclear refund timing after purchase. Support took days to reply.",
+          },
         },
       ],
       { resolved_product_name: "Joseph's Well", has_vendor_material: true },
@@ -210,6 +247,22 @@ describe("enrichment source trust", () => {
     expect(coverage.has_independent_review).toBe(true);
     expect(coverage.has_vendor_material).toBe(true);
     expect(coverage.resolved_product_name).toBe("Joseph's Well");
+  });
+
+  it("merges catalog and SERP competitor candidates", () => {
+    const candidates = extractCompetitorCandidatesFromHits(
+      [
+        {
+          title: "CircO2 vs NitroMax: which nitric oxide booster?",
+          snippet: "CircO2 or NitroMax for gym buyers",
+          url: "https://example.com/vs",
+        },
+      ],
+      { name: "CircO2", vendor: "Acme" },
+      { catalogMatches: [{ name: "Advanced Amino Formula" }] },
+    );
+    expect(candidates.some((c) => /Advanced Amino Formula/i.test(c.name))).toBe(true);
+    expect(candidates.some((c) => /NitroMax/i.test(c.name))).toBe(true);
   });
 
   it("sourceHasUsableReviewText rejects empty direct probes", () => {
@@ -253,6 +306,22 @@ describe("enrichment source trust", () => {
     )).toEqual(["PureWell Filter"]);
   });
 
+  it("detects Digistore platform/company reviews as not product evidence", () => {
+    expect(isMarketplacePlatformReview({
+      url: "https://www.bbb.org/us/profile/digistore24",
+      title: "Digistore24 | BBB Business Profile | Better Business Bureau",
+    }, "CircO2 Nitric Oxide Booster Supplements")).toBe(true);
+    expect(isMarketplacePlatformReview({
+      url: "https://www.trustpilot.com/review/www.digistore24.com",
+      title: "digistore24 on Trustpilot",
+    }, "The Genius Wave Downloads")).toBe(true);
+    expect(isMarketplacePlatformReview({
+      url: "https://www.trustpilot.com/review/circo2",
+      title: "CircO2 Nitric Oxide Booster buyer reviews",
+      snippet: "CircO2 Nitric Oxide Booster refund complaints",
+    }, "CircO2 Nitric Oxide Booster Supplements")).toBe(false);
+  });
+
   it("detects affiliate YouTube pitches without buyer framing", () => {
     expect(isAffiliateVideoPitch("My affiliate link for CircO2 — earn commission today #ad")).toBe(true);
     expect(
@@ -277,6 +346,16 @@ describe("enrichment source trust", () => {
       },
       "Joseph's Well",
     )).toBe(false);
+    // Generic marketplace fluff tokens must not match Advance Auto Parts / dictionaries.
+    expect(productNameTokenMatch(
+      "Advance Auto Parts: Car Engine Batteries",
+      "Advanced Mitochondrial Formula Supplements",
+    )).toBe(false);
+    expect(productNameTokenMatch(
+      "Advanced Mitochondrial Formula Trustpilot search mitochondrial",
+      "Advanced Mitochondrial Formula Supplements",
+    )).toBe(true);
+    expect(productNameTokenMatch("CircO2 nitric oxide booster review", "CircO2")).toBe(true);
   });
 
   it("filters affiliate video and wrong-entity review sources", () => {

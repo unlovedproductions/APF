@@ -8,7 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
-- `digistore:refresh-names` also infers real `products.category` from name/vendor titles (Health, Books, Downloads, …)
+- `isMarketplacePlatformReview` — drop Digistore24 company/BBB/Capterra/checkout pages from review evidence
+- Cart wins over `See official offer page` in `sanitizeBuyerPrice` / `reconcileBuyerPriceWithCart`
 - Catalog rivals: same-category SKUs only; empty whitelist clears stored cross-niche names
 - Backfill persists `suggested_competitors` after content fetch; no longer inflates confidence to 60
 - `needsDigistoreNameRefresh` / `isAffiliateCommissionTitle` — refresh `Earn N% Commission Promoting …` listing titles, not only marketplace placeholders
@@ -59,6 +60,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- Round 24: entity mismatch **59.8% → 10.5%**; 10/10 numeric prices; all-rich **50.9%** / HT **55.3%**; video-claim gate still FAIL
 - Round 23 Digistore (ids 186–195): category inference + prune-thin 276 + backfill; hygiene DQS **95**, all-rich **40.8%**, competitor empty **20%**, entity mismatch **59.8%**, buyer-price mismatch **0%** (`docs/research/apf-improvement-roadmap/2026-09-11_*`)
 - Round 22 Digistore re-enrich (ids 186–195): DQS **95**, buyer-price mismatch **0%** (5/5), grounded signals **1/1**, entity mismatch still **61.6%**
 - Soft-prune pass: all-rich **80.7%**, deep **67.7%**, high-trust **96.7%** (pruned 367); ≥60% all-rich target cleared

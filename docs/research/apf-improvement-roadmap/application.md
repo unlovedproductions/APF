@@ -158,3 +158,11 @@
 - Backfill no longer bumps confidence to 60. Catalog rivals are same-category SKUs only (unique niches stay empty). Competitor empty **50% → 20%**.
 - Live DQS **2026-09-11T12:19Z**: hygiene **95** · entity mismatch **59.8%** · price mismatch **0%** · grounded **1/1**.
 - Snapshot: [`2026-09-11_dqs-snapshot.md`](2026-09-11_dqs-snapshot.md) · notes: [`2026-09-11_round23.md`](2026-09-11_round23.md)
+
+## Round 24 (platform reviews + offer-page prices)
+
+- Drop Digistore24 company/BBB/Capterra/checkout pages from model evidence + entity KPI (measure sources that survive accuracy filters).
+- `See official offer page` now yields `cartValue` when present. **10/10** numeric prices, mismatch **0%**.
+- Live DQS **2026-12-06T06:05Z**: hygiene **95** · entity mismatch **10.5% (17/162)** · all-rich **50.9%** · HT rich **55.3%** · video-claim gate still FAIL.
+- Still blocked: Trustpilot key, `promote:calibrate` campaign rows.
+- Snapshot: [`2026-12-06_dqs-snapshot.md`](2026-12-06_dqs-snapshot.md) · notes: [`2026-12-06_round24.md`](2026-12-06_round24.md)

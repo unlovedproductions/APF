@@ -15,7 +15,9 @@ import {
   buildReviewGroundingCorpus,
   classifySourceHost,
   filterGroundedSignals,
+  filterReviewSourcesForAccuracy,
   productNameTokenMatch,
+  isMarketplacePlatformReview,
   substantiveReviewSources,
 } from "./enrichment-source-trust.mjs";
 import { parseBuyerPriceNumber } from "./digistore24-detail-extractor.mjs";
@@ -209,10 +211,14 @@ async function main() {
       }
 
       const productSources = sourcesByProduct.get(Number(row.product_id)) || [];
-      const reviewish = productSources.filter((s) => {
-        const tier = classifySourceHost(hostnameFromUrl(s.url)).tier;
-        return HIGH_TRUST_TIERS.has(tier) || s.source_type === "review";
-      });
+      const productName = String(row.name || "");
+      const reviewish = filterReviewSourcesForAccuracy(
+        productSources.filter((s) => {
+          const tier = classifySourceHost(hostnameFromUrl(s.url)).tier;
+          return HIGH_TRUST_TIERS.has(tier) || s.source_type === "review";
+        }),
+        productName,
+      );
       if (substantiveReviewSources(reviewish).length > 0) briefsWithSubstantiveIndep += 1;
 
       const pos = parseJson(row.positive_signals, []);
@@ -224,10 +230,10 @@ async function main() {
       signalLines += signals.length;
       groundedLines += filterGroundedSignals(signals, corpus).length;
 
-      const productName = String(row.name || "");
       // Measure contamination on sources that can actually reach the model
       // (substantive text), not on thin probe rows that never carry prose.
       for (const s of substantiveReviewSources(reviewish)) {
+        if (isMarketplacePlatformReview(s, productName)) continue;
         entityReviewTotal += 1;
         const raw = s.raw_json || {};
         const hay = `${s.title || ""} ${s.snippet || ""} ${raw.content_text || ""}`;

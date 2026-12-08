@@ -95,6 +95,7 @@ export function evidenceCoverageFromSources(sources = [], options = {}) {
   const by_tier = {};
   let has_independent_review = false;
   let has_vendor_material = Boolean(options.has_vendor_material);
+  let independent_review_host_hits = 0;
 
   for (const source of sources) {
     const host = (() => {
@@ -110,7 +111,16 @@ export function evidenceCoverageFromSources(sources = [], options = {}) {
       sourceType !== "vendor"
       && ["review", "scam_advisor", "video"].includes(classified.tier)
     ) {
-      has_independent_review = true;
+      independent_review_host_hits += 1;
+      const resolvedName = options.resolved_product_name || options.productName || "";
+      // Empty probes, Digistore marketplace reviews, and wrong-entity pages do not count.
+      if (
+        sourceHasUsableReviewText(source, options)
+        && !isMarketplacePlatformReview(source, resolvedName)
+        && (!resolvedName || reviewSourcePassesEntityLock(source, resolvedName, options))
+      ) {
+        has_independent_review = true;
+      }
     }
   }
 
@@ -121,6 +131,7 @@ export function evidenceCoverageFromSources(sources = [], options = {}) {
     has_retailer: Boolean(by_type.retailer),
     has_scam_advisor: Boolean(by_type.scam_advisor),
     has_independent_review,
+    independent_review_host_hits,
     has_vendor_material,
     resolved_product_name: options.resolved_product_name || "",
   };
@@ -527,6 +538,32 @@ export function isAffiliateVideoPitch(text) {
   return !buyerFrame;
 }
 
+/** Marketplace/company reviews (Digistore24 BBB, Capterra, checkout) are not product buyer reviews. */
+export function isMarketplacePlatformReview(source = {}, productName = "") {
+  const url = String(source.url || "");
+  let host = "";
+  try {
+    host = new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    host = "";
+  }
+  const title = String(source.title || "");
+  const raw = source?.raw_json && typeof source.raw_json === "object" ? source.raw_json : {};
+  const hay = `${title} ${source.snippet || ""} ${raw.content_text || ""} ${url}`;
+
+  if (
+    /^(digistore24(-app)?\.com|checkout-ds24\.com|digistore\.ch|digiistore\.com)$/i.test(host)
+    || (/capterra\.com/i.test(host) && /digistore/i.test(`${url} ${title}`))
+  ) {
+    return true;
+  }
+
+  if (!/\bdigistore24(\s+inc)?\b/i.test(`${title} ${url}`)) return false;
+  const name = String(productName || "").trim();
+  if (!name) return true;
+  return !productNameTokenMatch(hay, name);
+}
+
 /** Review/video/scam tiers must mention resolved product tokens (entity lock). */
 export function reviewSourcePassesEntityLock(source = {}, productName = "", options = {}) {
   const name = String(productName || options.productName || "").trim();
@@ -549,6 +586,7 @@ export function filterReviewSourcesForAccuracy(reviewSources = [], productName =
     const tier = classifySourceHost(host).tier;
     const raw = source?.raw_json && typeof source.raw_json === "object" ? source.raw_json : {};
     const pitchHay = `${source.title || ""} ${source.snippet || ""} ${raw.content_text || ""}`;
+    if (isMarketplacePlatformReview(source, name)) return false;
     if ((tier === "video" || /youtube\.com|youtu\.be/i.test(source.url || "")) && isAffiliateVideoPitch(pitchHay)) {
       return false;
     }
@@ -582,15 +620,30 @@ export function splitClaimAndReviewSources(sources = [], vendorDomains = new Set
   return { claimSources, reviewSources };
 }
 
+/** Tokens too generic to count toward product entity lock alone. */
+const PRODUCT_NAME_STOPWORDS = new Set([
+  "the", "and", "for", "with", "from", "new", "top", "best", "pro", "plus", "premium",
+  "official", "brand", "kit", "book", "ebook", "download", "downloads", "course", "system",
+  "formula", "supplement", "supplements", "solution", "solutions", "advanced", "ultimate",
+  "complete", "digital", "online", "male", "female", "health", "weight", "loss", "growth",
+  "enhancement", "natural", "organic", "review", "reviews", "product", "products", "offer",
+  "printed", "delivery", "blockbuster", "diamond", "vendor",
+]);
+
 export function productNameTokenMatch(haystack, productName) {
   const hay = String(haystack || "").toLowerCase();
   const name = String(productName || "").toLowerCase().trim();
   if (!name || !hay) return false;
   if (hay.includes(name)) return true;
-  const tokens = name.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
-  if (!tokens.length) return false;
-  const hits = tokens.filter((t) => hay.includes(t)).length;
-  return hits >= Math.min(2, tokens.length);
+  // Prefer distinctive tokens; ignore marketplace fluff ("Advanced", "Supplements", "Pro").
+  const allTokens = name.split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+  const tokens = allTokens.filter((t) => !PRODUCT_NAME_STOPWORDS.has(t));
+  const useTokens = tokens.length ? tokens : allTokens;
+  if (!useTokens.length) return false;
+  const hits = useTokens.filter((t) => hay.includes(t)).length;
+  // Require most distinctive tokens when we have 2+, else the single distinctive hit.
+  const need = useTokens.length >= 3 ? 2 : Math.min(2, useTokens.length);
+  return hits >= need;
 }
 
 /** URL-safe slug for review-site path guesses (free SERP-less discovery). */
@@ -606,8 +659,54 @@ export function slugifyForReviewUrl(value, maxLen = 64) {
 }
 
 /**
+ * Pull canonical review-host URLs from SERP hits (prefer these over guessed slugs).
+ */
+export function reviewSiteUrlsFromHits(hits = [], options = {}) {
+  const max = Math.max(1, Number(options.max || 8));
+  const out = [];
+  const seen = new Set();
+  for (const hit of Array.isArray(hits) ? hits : []) {
+    const url = String(hit?.url || "").trim();
+    if (!url || seen.has(url)) continue;
+    let host = "";
+    try {
+      host = new URL(url).hostname.replace(/^www\./, "");
+    } catch {
+      continue;
+    }
+    const tier = classifySourceHost(host).tier;
+    if (!["review", "scam_advisor", "video"].includes(tier)) continue;
+    // Prefer concrete Trustpilot business pages over search SERP chrome.
+    const isTrustpilotBusiness = /trustpilot\.com\/review\//i.test(url);
+    const isSitejabber = /sitejabber\.com\/reviews\//i.test(url);
+    if (!isTrustpilotBusiness && !isSitejabber && tier === "review" && /trustpilot\.com\/search/i.test(url)) {
+      continue;
+    }
+    if (!isTrustpilotBusiness && !isSitejabber && tier === "review" && !/reddit\.com|bbb\.org|sitejabber|trustpilot/i.test(host)) {
+      // Keep other review tiers (e.g. retailer reviews) out of probe seeding.
+      if (!options.includeAllReviewTiers) continue;
+    }
+    seen.add(url);
+    out.push({
+      source_type: hit.source_type || "web",
+      source_name: host,
+      title: hit.title || `${host} review`,
+      url,
+      snippet: hit.snippet || "",
+      raw_json: {
+        ...(hit.raw_json && typeof hit.raw_json === "object" ? hit.raw_json : {}),
+        serp_review_url: true,
+      },
+    });
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+/**
  * Synthesize high-trust review/scam-check URL candidates when SERP is empty or suspended.
  * Page-fetch + trust scoring decide which are usable; invalid paths simply fail closed.
+ * Prefer SERP-discovered review URLs (`options.preferUrls`) and search pages over guessed slugs.
  */
 export function directReviewSiteCandidates(product = {}, options = {}) {
   const name = String(product.name || "").trim();
@@ -622,7 +721,7 @@ export function directReviewSiteCandidates(product = {}, options = {}) {
   const seen = new Set();
   const out = [];
 
-  const push = (url, title) => {
+  const push = (url, title, rawExtra = {}) => {
     if (!url || seen.has(url) || out.length >= max) return;
     let host = "";
     try {
@@ -637,9 +736,23 @@ export function directReviewSiteCandidates(product = {}, options = {}) {
       title: title || `${label} — ${host}`,
       url,
       snippet: "",
-      raw_json: { direct_probe: true },
+      raw_json: { direct_probe: true, ...rawExtra },
     });
   };
+
+  for (const preferred of options.preferUrls || []) {
+    const url = typeof preferred === "string" ? preferred : preferred?.url;
+    const title = typeof preferred === "string" ? "" : (preferred?.title || "");
+    push(url, title || undefined, { from_serp: true, direct_probe: false });
+  }
+
+  // Search pages before guessed /review/{slug} paths (slugs often 404).
+  push(`https://www.trustpilot.com/search?query=${q}`, `${label} Trustpilot search`);
+  push(`https://old.reddit.com/search?q=${q}&sort=relevance&t=all`, `${label} on Reddit`);
+  push(`https://www.bbb.org/search?find_text=${q}`, `${label} BBB search`);
+  if (vendor) {
+    push(`https://www.bbb.org/search?find_text=${encodeURIComponent(vendor)}`, `${vendor} BBB search`);
+  }
 
   if (slug) {
     push(`https://www.trustpilot.com/review/${slug}`, `${label} on Trustpilot`);
@@ -649,11 +762,7 @@ export function directReviewSiteCandidates(product = {}, options = {}) {
   }
   if (vendorSlug && vendorSlug !== slug) {
     push(`https://www.trustpilot.com/review/${vendorSlug}`, `${vendor} on Trustpilot`);
-    push(`https://www.bbb.org/search?find_text=${encodeURIComponent(vendor)}`, `${vendor} BBB search`);
   }
-  push(`https://www.bbb.org/search?find_text=${q}`, `${label} BBB search`);
-  push(`https://old.reddit.com/search?q=${q}&sort=relevance&t=all`, `${label} on Reddit`);
-  push(`https://www.trustpilot.com/search?query=${q}`, `${label} Trustpilot search`);
 
   return out.slice(0, max);
 }

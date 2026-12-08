@@ -1,0 +1,12 @@
+id,slug,type,url,credibility,recency,bias,accessed
+00,capability_discovery,internal,docs/research/enrichment-cost-paths/sources/00_capability_discovery.md,5,5,5,2026-12-05
+01,unit_model_apf_code,primary_code,scripts/review-enrichment-worker.mjs,5,5,5,2026-12-05
+02,brave_search_pricing,vendor,https://api-dashboard.search.brave.com/documentation/pricing,5,5,3,2026-12-05
+03,firecrawl_pricing,vendor,https://www.firecrawl.dev/pricing,5,5,3,2026-12-05
+04,serper_pricing,vendor,https://serper.dev/,4,5,3,2026-12-05
+05,tavily_pricing,vendor,https://docs.tavily.com/documentation/api-credits,5,5,3,2026-12-05
+06,jina_reader_pricing,vendor,https://jina.ai/reader/,5,5,3,2026-12-05
+07,scrapingbee_pricing,vendor,https://www.scrapingbee.com/pricing/,5,5,3,2026-12-05
+08,llm_api_pricing,aggregator,https://norwelltools.com/ai-api-pricing.csv,4,5,4,2026-12-05
+09,shadowcast_style_gate,primary_code,shadowcast-/backend/apf_import.py,5,5,5,2026-12-05
+10,opposition_free_serp_fragility,ops,docs/enrichment-improvements.md,4,5,4,2026-12-05

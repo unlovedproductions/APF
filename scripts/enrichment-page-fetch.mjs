@@ -4,7 +4,12 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as cheerio from "cheerio";
-import { classifySourceHost } from "./enrichment-source-trust.mjs";
+import {
+  classifySourceHost,
+  isMarketplacePlatformReview,
+  productNameTokenMatch,
+  reviewSourcePassesEntityLock,
+} from "./enrichment-source-trust.mjs";
 import {
   canFirecrawlScrape,
   firecrawlScrape,
@@ -218,10 +223,30 @@ function isPermanentFetchError(message) {
  */
 export function selectPageFetchCandidates(sources = [], options = {}) {
   const vendorDomains = options.vendorDomains || new Set();
+  const productName = String(options.productName || "").trim();
   const limit = Math.max(0, Number(options.limit ?? 6));
   const maxAttempts = Math.max(limit, Number(options.maxAttempts ?? limit * 3));
 
+  const entityOk = (source) => {
+    if (!productName) return true;
+    if (isMarketplacePlatformReview(source, productName)) return false;
+    const host = hostnameFromUrl(source?.url);
+    const tier = classifySourceHost(host).tier;
+    if (["review", "scam_advisor", "video"].includes(tier) || source?.source_type === "review") {
+      return reviewSourcePassesEntityLock(source, productName);
+    }
+    // Non-review fillers still prefer product-token hits when a name is known.
+    const raw = source?.raw_json && typeof source.raw_json === "object" ? source.raw_json : {};
+    const hay = `${source?.title || ""} ${source?.snippet || ""} ${raw.content_text || ""} ${source?.url || ""}`;
+    return productNameTokenMatch(hay, productName);
+  };
+
   const rankSort = (a, b) => {
+    if (productName) {
+      const aOk = entityOk(a) ? 0 : 1;
+      const bOk = entityOk(b) ? 0 : 1;
+      if (aOk !== bOk) return aOk - bOk;
+    }
     const tierDelta = fetchTierRank(a, vendorDomains) - fetchTierRank(b, vendorDomains);
     if (tierDelta !== 0) return tierDelta;
     const scoreA = Number(a.relevance_score || 0) + Number(a.trust_score || 0);
@@ -235,6 +260,7 @@ export function selectPageFetchCandidates(sources = [], options = {}) {
       || Boolean(youtubeVideoId(source?.url))
     ))
     .filter((source) => !isPermanentFetchError(source?.raw_json?.fetch_error))
+    .filter((source) => !productName || entityOk(source) || Boolean(youtubeVideoId(source?.url)))
     .sort(rankSort);
 
   // When review/retailer URLs are scarce, still attempt top non-noise web hits.
@@ -247,9 +273,25 @@ export function selectPageFetchCandidates(sources = [], options = {}) {
       const tier = classifySourceHost(host).tier;
       return tier !== "affiliate_noise";
     })
+    .filter((source) => !productName || entityOk(source))
     .sort(rankSort);
 
-  const eligible = [...highTrust, ...fillers];
+  // Entity-matched first; only then unmatched fallbacks so Digistore BBB/wiki noise
+  // cannot exhaust the rich-page success budget.
+  const matched = [...highTrust, ...fillers];
+  const unmatched = productName
+    ? sources
+      .filter((source) => source?.url && !matched.some((m) => m.url === source.url))
+      .filter((source) => !isPermanentFetchError(source?.raw_json?.fetch_error))
+      .filter((source) => {
+        const host = hostnameFromUrl(source?.url);
+        return classifySourceHost(host).tier !== "affiliate_noise";
+      })
+      .filter((source) => !isMarketplacePlatformReview(source, productName))
+      .sort(rankSort)
+    : [];
+
+  const eligible = [...matched, ...unmatched];
 
   return {
     candidates: eligible.slice(0, maxAttempts),

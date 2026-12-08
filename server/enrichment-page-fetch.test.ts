@@ -105,30 +105,37 @@ describe("enrichment page fetch", () => {
     const { candidates, successLimit } = selectPageFetchCandidates([
       {
         url: "https://vendor.example/offer",
+        title: "CircO2 official",
         relevance_score: 90,
         trust_score: 90,
         raw_json: {},
       },
       {
-        url: "https://www.trustpilot.com/review/example",
+        url: "https://www.trustpilot.com/review/circo2",
+        title: "CircO2 reviews",
+        snippet: "CircO2 buyers",
         relevance_score: 50,
         trust_score: 50,
         raw_json: {},
       },
       {
         url: "https://www.scamadvisor.com/check-website/x",
+        title: "x on ScamAdviser",
         relevance_score: 40,
         trust_score: 40,
         raw_json: { fetch_error: "HTTP 404" },
       },
       {
         url: "https://www.amazon.com/dp/x",
+        title: "CircO2 on Amazon",
+        snippet: "CircO2 supplement",
         relevance_score: 80,
         trust_score: 80,
         raw_json: {},
       },
     ], {
       vendorDomains: new Set(["vendor.example"]),
+      productName: "CircO2",
       limit: 2,
       maxAttempts: 4,
     });
@@ -137,6 +144,32 @@ describe("enrichment page fetch", () => {
     expect(candidates[0].url).toContain("trustpilot.com");
     expect(candidates.some((c) => c.url.includes("scamadvisor.com"))).toBe(false);
     expect(candidates.length).toBeLessThanOrEqual(4);
+  });
+
+  it("prefers entity-matched review URLs over Digistore marketplace BBB pages", () => {
+    const { candidates } = selectPageFetchCandidates([
+      {
+        url: "https://www.bbb.org/us/fl/lakeland/profile/online-retailer/digistore24-0733-2359",
+        title: "Digistore24 | BBB Business Profile",
+        relevance_score: 90,
+        trust_score: 90,
+        raw_json: { content_text: "Digistore24 Inc complaints and marketplace profile." },
+      },
+      {
+        url: "https://www.trustpilot.com/review/circo2-official",
+        title: "CircO2 reviews",
+        snippet: "CircO2 nitric oxide booster buyer thread",
+        relevance_score: 40,
+        trust_score: 40,
+        raw_json: {},
+      },
+    ], {
+      productName: "CircO2 Nitric Oxide Booster Supplements",
+      limit: 2,
+      maxAttempts: 4,
+    });
+
+    expect(candidates[0].url).toContain("trustpilot.com/review/circo2");
   });
 
   it("fetches direct_probe URLs before generic web fillers", () => {

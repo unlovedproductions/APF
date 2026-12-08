@@ -250,6 +250,10 @@ export function sanitizeBuyerPrice(value, cartValue) {
     || /^\$?\d{1,6}(?:[.,]\d{1,2})?\s*[-–]\s*\$?\d{1,6}(?:[.,]\d{1,2})?$/i.test(text);
 
   if (text && isShortBuyerPrice && !looksAffiliate) {
+    const cart = Number(cartValue);
+    if (/^see official offer page$/i.test(text) && Number.isFinite(cart) && cart > 0) {
+      return `$${cart.toFixed(2)}`;
+    }
     if (/^\$?\d/.test(text) && !text.startsWith("$") && /^\d/.test(text)) {
       const num = Number(text.replace(",", "."));
       if (Number.isFinite(num)) return `$${num.toFixed(2)}`;
@@ -320,7 +324,12 @@ export function reconcileBuyerPriceWithCart(value, cartValue, options = {}) {
     return sanitized;
   }
 
-  if (sanitized === "See official offer page" || sanitized === "Varies" || sanitized === "Free") {
+  if (sanitized === "See official offer page") {
+    if (hasCart) return `$${cart.toFixed(2)}`;
+    if (vendorN != null && Number.isFinite(vendorN) && vendorN > 0) return `$${vendorN.toFixed(2)}`;
+    return sanitized;
+  }
+  if (sanitized === "Varies" || sanitized === "Free") {
     return sanitized;
   }
   return sanitized;

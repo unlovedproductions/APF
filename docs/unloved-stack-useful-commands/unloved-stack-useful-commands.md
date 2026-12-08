@@ -157,11 +157,14 @@ python -m uvicorn app:app --host 0.0.0.0 --port 8000 --reload
 | `pnpm review:dqs` | Digistore enrichment DQS snapshot (`--write` optional) |
 | `pnpm review:prune-thin` | Soft-prune thin review sources (`--days 0` disables age gate) |
 | `pnpm review:depth-backfill` | Depth backfill pass |
+| `pnpm review:backfill-content` | Backfill source content + persist suggested competitors |
 | `pnpm review:trustpilot` | Trustpilot Business Units collector (keyed; dry-run default) |
-| `pnpm digistore:refresh-names` | Refresh Digistore placeholder names from vendor materials |
+| `pnpm digistore:refresh-names` | Refresh Digistore placeholder names/categories from vendor materials |
+| `pnpm digistore:refresh-prices` | Refresh Digistore buyer prices from vendor/cart signals |
 | `pnpm promote:outcome` | Log / import campaign promote outcomes |
 | `pnpm promote:outcomes:list` | List promote outcomes |
 | `pnpm promote:calibrate` | Apply gated Hidden Gem calibration (≥3 real `promote_result`) |
+| `pnpm promote:seed-listing` | Seed listing-signal promote rows (not campaign results) |
 
 ### Typical enrichment flow
 
@@ -197,6 +200,10 @@ pnpm digistore24:import-api
 pnpm digistore24:discover
 pnpm digistore24:import-all
 ```
+
+### Advanced Digistore diagnostics (not daily path)
+
+`pnpm digistore24:probe`, `digistore24:marketplace-probe`, `digistore24:browser` / `:browser:health`, `digistore24:guided` / `:guided:firefox`, `digistore24:intake`.
 
 ---
 

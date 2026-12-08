@@ -25,7 +25,9 @@ import {
   directReviewSiteCandidates,
   extractCompetitorCandidatesFromHits,
   filterReviewSourcesForAccuracy,
+  reviewSiteUrlsFromHits,
   isAffiliateVideoPitch,
+  isMarketplacePlatformReview,
   productNameTokenMatch,
   shortSearchProductName,
   splitClaimAndReviewSources,
@@ -943,6 +945,7 @@ async function saveSources(conn, product, sources, vendorDomains = new Set()) {
   // Prefer review/scam/video URLs; keep trying until successLimit rich pages or attempts exhausted.
   const { candidates, successLimit } = selectPageFetchCandidates(final, {
     vendorDomains,
+    productName: product.name || "",
     limit: FULL_PAGE_SOURCE_LIMIT,
     maxAttempts: FULL_PAGE_FETCH_MAX_ATTEMPTS,
   });
@@ -1005,6 +1008,7 @@ async function saveSources(conn, product, sources, vendorDomains = new Set()) {
     console.log(`[${product.name}] Digistore web SERP upserts capped at ${MAX_WEB_SOURCES}`);
   }
   for (const s of top) {
+    if (isMarketplacePlatformReview(s, product.name)) continue;
     await conn.query(`
       INSERT INTO product_review_sources
       (product_id, source_type, source_name, title, url, snippet, relevance_score, trust_score, sentiment, raw_json)
@@ -1417,15 +1421,7 @@ async function processJob(conn, job) {
 
   const collected = [];
 
-  // Digistore: lead with direct review-site probes so SERP suspensions cannot hollow the job.
-  if (isDigistore) {
-    const probes = directReviewSiteCandidates(searchProduct, { max: 12 });
-    if (probes.length) {
-      console.log(`[${enrichProduct.name}] direct review-site probes (first): ${probes.length}`);
-      collected.push(...probes);
-    }
-  }
-
+  // SERP first so Trustpilot/business URLs are real; probes fill gaps after (or when suspended).
   const evidenceQueries = isDigistore
     ? digistoreEvidenceQueries(searchProduct, {
       maxProduct: MAX_PRODUCT_QUERIES,
@@ -1460,8 +1456,24 @@ async function processJob(conn, job) {
   }
   collected.push(...competitorHits);
 
-  if (!isDigistore && (!collected.length || !collectedHasReviewTier(collected))) {
-    const probes = directReviewSiteCandidates(searchProduct, { max: 12 });
+  const serpReviewUrls = reviewSiteUrlsFromHits(collected, { max: 8 });
+  if (serpReviewUrls.length) {
+    console.log(`[${enrichProduct.name}] SERP review-host URLs: ${serpReviewUrls.length}`);
+    collected.push(...serpReviewUrls);
+  }
+
+  if (
+    searchSuspensionSeen
+    || !collected.length
+    || !collectedHasReviewTier(collected)
+    || !hasEnoughReviewEvidence(collected, classifySourceHost, MIN_REVIEW_EVIDENCE_HOSTS, {
+      excludeDirectProbes: true,
+    })
+  ) {
+    const probes = directReviewSiteCandidates(searchProduct, {
+      max: 12,
+      preferUrls: serpReviewUrls,
+    });
     if (probes.length) {
       console.log(`[${enrichProduct.name}] direct review-site probes: ${probes.length}`);
       collected.push(...probes);
@@ -1469,7 +1481,29 @@ async function processJob(conn, job) {
   }
 
   const vendorDomains = vendorDomainSet(vendorMaterials);
-  const sources = await saveSources(conn, enrichProduct, collected, vendorDomains);
+  let sources = await saveSources(conn, enrichProduct, collected, vendorDomains);
+
+  const trustpilotKey = process.env.TRUSTPILOT_API_KEY || process.env.TRUSTPILOT_APIKEY || "";
+  if (trustpilotKey && !identityUnresolved) {
+    try {
+      const { collectTrustpilotSourcesForProduct } = await import("./collect-trustpilot-reviews.mjs");
+      const tpSources = await collectTrustpilotSourcesForProduct(conn, enrichProduct, {
+        apiKey: trustpilotKey,
+        maxReviews: Number(process.env.REVIEW_ENRICHMENT_TRUSTPILOT_MAX_REVIEWS || "12"),
+      });
+      if (tpSources.length) {
+        const byUrl = new Set(sources.map((s) => s.url).filter(Boolean));
+        for (const row of tpSources) {
+          if (row.url && byUrl.has(row.url)) continue;
+          sources.push(row);
+          if (row.url) byUrl.add(row.url);
+        }
+        console.log(`[${enrichProduct.name}] Trustpilot API sources: ${tpSources.length}`);
+      }
+    } catch (err) {
+      console.warn(`[${enrichProduct.name}] Trustpilot API skipped: ${err.message || err}`);
+    }
+  }
   let vendorProfile = null;
   const creatorVendor = isDigistore
     ? resolveCreatorVendor(product.vendor, vendorMaterials)
@@ -1539,17 +1573,19 @@ async function processJob(conn, job) {
     excludeNames = [];
   }
 
-  const realCategory = Boolean(
-    product.category && !isMarketplaceCategoryPlaceholder(product.category),
-  );
+  // Always merge catalog + SERP/vendor rivals. Catalog-only when category is real
+  // previously discarded SERP competitors and starved vs_battle / elimination.
   const competitorCandidates = attachCompetitorBuyerPrices(
-    realCategory
-      ? (catalogMatches || []).map((row) => ({ name: row.name || row }))
-      : extractCompetitorCandidatesFromHits(
-        [...competitorHits, ...sources],
-        enrichProduct,
-        { vendorMaterials, catalogMatches, excludeNames, vendor: creatorVendor || product.vendor },
-      ),
+    extractCompetitorCandidatesFromHits(
+      [...competitorHits, ...sources],
+      enrichProduct,
+      {
+        vendorMaterials,
+        catalogMatches,
+        excludeNames,
+        vendor: creatorVendor || product.vendor,
+      },
+    ),
     [...competitorHits, ...sources],
   );
 

@@ -143,6 +143,7 @@ describe("digistore24 detail extractor", () => {
       sanitizeBuyerPrice("Joseph's Well Our Affiliates Are Seeing 5%+ Conversion Rates & Over $2 EPCs On ICE COLD Traffic!"),
     ).toBe("See official offer page");
     expect(sanitizeBuyerPrice("", 47)).toBe("$47.00");
+    expect(sanitizeBuyerPrice("See official offer page", 49.51)).toBe("$49.51");
     expect(sanitizeBuyerPrice("$39.95 per bottle; $", 121.71)).toBe("$121.71");
     expect(sanitizeBuyerPrice("Buyers can choose between packs", 49.86)).toBe("$49.86");
   });
@@ -164,6 +165,7 @@ describe("digistore24 detail extractor", () => {
 
   it("reconciles stale $67 brief price against cartValue", () => {
     expect(reconcileBuyerPriceWithCart("$67", 49.86)).toBe("$49.86");
+    expect(reconcileBuyerPriceWithCart("See official offer page", 66.12)).toBe("$66.12");
     expect(reconcileBuyerPriceWithCart("$47.00", 47)).toBe("$47.00");
     expect(reconcileBuyerPriceWithCart("$47", 47.5)).toBe("$47");
   });
