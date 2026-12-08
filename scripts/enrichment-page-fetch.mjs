@@ -316,6 +316,20 @@ export function isContentCacheFresh(rawJson = {}, options = {}) {
   return (Date.now() - fetchedAt) <= maxAgeMs;
 }
 
+/**
+ * Prefer a prior rich extract when a refresh only returns thin/empty text.
+ * Prevents TTL re-fetches (bot walls, teaser HTML, empty transcripts) from
+ * wiping stored review evidence and stamping the thin result as fresh.
+ */
+export function resolveContentTextRefresh(existingText, incomingText, textLimit = 8000) {
+  const existing = cleanText(existingText, textLimit);
+  const incoming = cleanText(incomingText, textLimit);
+  if (existing.length >= 80 && incoming.length < 80) {
+    return { contentText: existing, preserved: true, incomingLen: incoming.length };
+  }
+  return { contentText: incoming, preserved: false, incomingLen: incoming.length };
+}
+
 export function extractMainText(html, limit = 8000) {
   const $ = cheerio.load(String(html || ""));
   $("script, style, noscript, svg, canvas, iframe, nav, footer, header, form, aside, .ads, .advertisement, [role='navigation'], [role='banner'], [role='contentinfo']").remove();
@@ -1018,6 +1032,11 @@ export async function enrichSourceContent(source, options = {}) {
       const metadata = await fetchYouTubeMetadata(source.url, options);
       const transcript = await fetchYouTubeTranscript(videoId, options);
       const transcriptText = cleanText(transcript || "", options.textLimit || 8000);
+      const resolved = resolveContentTextRefresh(
+        rawJson.content_text,
+        transcriptText,
+        options.textLimit || 8000,
+      );
       return {
         ...source,
         title: metadata.video_title || source.title,
@@ -1025,10 +1044,16 @@ export async function enrichSourceContent(source, options = {}) {
           ...rawJson,
           ...metadata,
           youtube_video_id: videoId,
-          content_text: transcriptText,
+          content_text: resolved.contentText,
           transcript_fetched: Boolean(transcriptText),
           fetched_at: new Date().toISOString(),
           fetch_provider: "youtube",
+          ...(resolved.preserved
+            ? {
+              thin_refresh_preserved: true,
+              thin_refresh_len: resolved.incomingLen,
+            }
+            : {}),
         },
       };
     }
@@ -1065,6 +1090,27 @@ export async function enrichSourceContent(source, options = {}) {
     if (viaSecondary?.raw_json?.content_text
       && cleanText(viaSecondary.raw_json.content_text).length >= 80) {
       return viaSecondary;
+    }
+
+    const preserved = resolveContentTextRefresh(
+      rawJson.content_text,
+      contentText,
+      options.textLimit || 8000,
+    );
+    if (preserved.preserved) {
+      return {
+        ...source,
+        raw_json: {
+          ...rawJson,
+          content_text: preserved.contentText,
+          content_type: response.contentType,
+          final_url: response.finalUrl,
+          fetched_at: new Date().toISOString(),
+          thin_refresh_preserved: true,
+          thin_refresh_len: preserved.incomingLen,
+          fetch_error: undefined,
+        },
+      };
     }
 
     if (!contentText) {
