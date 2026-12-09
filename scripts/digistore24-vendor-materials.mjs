@@ -373,6 +373,26 @@ export function hashSourceUrl(url) {
   return crypto.createHash("sha256").update(String(url || "")).digest("hex");
 }
 
+/**
+ * Keep prior rich vendor extracts when a re-capture returns empty/thin/shorter
+ * challenge HTML (login wall, marketplace chrome, bot shell).
+ */
+export function resolveVendorContentTextRefresh(existingText, incomingText, textLimit = 12000) {
+  const existing = cleanText(existingText, textLimit);
+  const incoming = cleanText(incomingText, textLimit);
+  if (!incoming) {
+    if (existing) return { contentText: existing, preserved: true, incomingLen: 0 };
+    return { contentText: "", preserved: false, incomingLen: 0 };
+  }
+  if (existing.length >= 80 && incoming.length < 80) {
+    return { contentText: existing, preserved: true, incomingLen: incoming.length };
+  }
+  if (existing.length >= 160 && incoming.length >= 80 && incoming.length * 2 < existing.length) {
+    return { contentText: existing, preserved: true, incomingLen: incoming.length };
+  }
+  return { contentText: incoming, preserved: false, incomingLen: incoming.length };
+}
+
 export async function upsertVendorMaterial(conn, {
   productId,
   sourceUrl,
@@ -387,6 +407,29 @@ export async function upsertVendorMaterial(conn, {
 
   const domain = hostnameFromUrl(sourceUrl);
   const sourceUrlHash = hashSourceUrl(sourceUrl);
+  let nextTitle = cleanText(title, 1000);
+  let nextText = cleanText(contentText, 12000);
+  let nextBlocks = structuredBlocks;
+  let nextStatus = fetchStatus;
+
+  const [existingRows] = await conn.query(
+    `SELECT content_text, structured_blocks, title, fetch_status
+     FROM product_vendor_materials
+     WHERE product_id=? AND source_url_hash=?
+     LIMIT 1`,
+    [productId, sourceUrlHash],
+  );
+  const prior = existingRows?.[0];
+  if (prior) {
+    const resolved = resolveVendorContentTextRefresh(prior.content_text, nextText);
+    if (resolved.preserved) {
+      nextText = resolved.contentText;
+      nextBlocks = prior.structured_blocks ?? structuredBlocks;
+      if (!nextTitle && prior.title) nextTitle = prior.title;
+      nextStatus = prior.fetch_status || fetchStatus || "ok";
+    }
+  }
+
   await conn.query(`
     INSERT INTO product_vendor_materials (
       product_id, source_url, source_url_hash, source_type, domain, title, content_text,
@@ -409,11 +452,11 @@ export async function upsertVendorMaterial(conn, {
     sourceUrlHash,
     sourceType,
     domain,
-    cleanText(title, 1000),
-    cleanText(contentText, 12000),
-    JSON.stringify(structuredBlocks || {}),
+    nextTitle,
+    nextText,
+    JSON.stringify(nextBlocks || {}),
     isVendorHosted ? 1 : 0,
-    fetchStatus,
+    nextStatus,
   ]);
 }
 

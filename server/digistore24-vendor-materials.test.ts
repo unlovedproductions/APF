@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   extractClaimLedger,
   isGenericCommonClaim,
+  resolveVendorContentTextRefresh,
   seedCommonClaimsFromLedger,
 } from "../scripts/digistore24-vendor-materials.mjs";
 
@@ -99,6 +100,39 @@ describe("extractClaimLedger", () => {
     );
     expect(ledger.some((row) => row.kind === "independent_review")).toBe(true);
     expect(ledger[0].source_url).toContain("trustpilot.com");
+  });
+});
+
+describe("resolveVendorContentTextRefresh", () => {
+  it("keeps prior rich vendor extracts over empty, thin, or shorter ≥80 recaptures", () => {
+    const rich = (
+      "Advanced Mitochondrial Formula supports cellular energy with Niacinamide, CoQ10, and PQQ. "
+      + "1 Bottle $79.95. Backed by a 90-day money-back guarantee if you are not satisfied. "
+      + "Dosage notes, shipping timelines, and refund contact details from the live order page. "
+      + "Ingredient list continues with D-Ribose and supporting cofactors for mitochondrial output."
+    );
+    expect(resolveVendorContentTextRefresh(rich, "")).toMatchObject({
+      contentText: rich,
+      preserved: true,
+      incomingLen: 0,
+    });
+    expect(resolveVendorContentTextRefresh(rich, "Please log in")).toMatchObject({
+      contentText: rich,
+      preserved: true,
+    });
+    const shell = "Digistore24 marketplace dashboard analytics skip to content login wall. Please sign in.";
+    expect(shell.length).toBeGreaterThanOrEqual(80);
+    expect(shell.length * 2).toBeLessThan(rich.length);
+    expect(resolveVendorContentTextRefresh(rich, shell)).toMatchObject({
+      contentText: rich,
+      preserved: true,
+    });
+    const fresher = `${rich} Added dosage notes and current checkout price confirmation.`;
+    expect(resolveVendorContentTextRefresh(rich, fresher)).toEqual({
+      contentText: fresher,
+      preserved: false,
+      incomingLen: fresher.length,
+    });
   });
 });
 
