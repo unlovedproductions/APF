@@ -12,6 +12,7 @@ import {
   isRedditUrl,
   loadUndici,
   redditJsonUrl,
+  resolveContentTextRefresh,
   selectPageFetchCandidates,
   youtubeVideoId,
 } from "../scripts/enrichment-page-fetch.mjs";
@@ -99,6 +100,36 @@ describe("enrichment page fetch", () => {
       content_text: "x".repeat(100),
       fetched_at: new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString(),
     }, { maxAgeDays: 14 })).toBe(false);
+  });
+
+  it("keeps prior rich content_text over thin or shorter ≥80 refresh shells", () => {
+    const rich = "Customers report the atmospheric water unit failed outdoors after two weeks of use. "
+      + "Support ignored refund emails for a month and shipping took six weeks. "
+      + "Several buyers also noted cloudy output and a burnt plastic smell during the first cycle.";
+    expect(rich.length).toBeGreaterThan(160);
+    expect(resolveContentTextRefresh(rich, "Enable JavaScript")).toEqual({
+      contentText: rich,
+      preserved: true,
+      incomingLen: "Enable JavaScript".length,
+    });
+    expect(resolveContentTextRefresh(rich, "")).toMatchObject({
+      contentText: rich,
+      preserved: true,
+      incomingLen: 0,
+    });
+    const teaser = "x".repeat(90);
+    expect(teaser.length * 2).toBeLessThan(rich.length);
+    expect(resolveContentTextRefresh(rich, teaser)).toEqual({
+      contentText: rich,
+      preserved: true,
+      incomingLen: teaser.length,
+    });
+    const fresher = `${rich} Updated long-form review body with shipping complaints and refund notes.`;
+    expect(resolveContentTextRefresh(rich, fresher)).toEqual({
+      contentText: fresher,
+      preserved: false,
+      incomingLen: fresher.length,
+    });
   });
 
   it("selects review tiers first and skips permanent fetch failures", () => {

@@ -316,6 +316,43 @@ export function isContentCacheFresh(rawJson = {}, options = {}) {
   return (Date.now() - fetchedAt) <= maxAgeMs;
 }
 
+/**
+ * Prefer a prior rich extract when a refresh returns thin/empty text OR a
+ * shorter ≥80 teaser/bot shell. Prevents TTL re-fetches from wiping stored
+ * review evidence and stamping the degraded result as fresh.
+ */
+export function resolveContentTextRefresh(existingText, incomingText, textLimit = 8000) {
+  const existing = cleanText(existingText, textLimit);
+  const incoming = cleanText(incomingText, textLimit);
+  if (existing.length >= 80 && incoming.length < 80) {
+    return { contentText: existing, preserved: true, incomingLen: incoming.length };
+  }
+  // Incoming cleared the ≥80 floor but is still a degraded shell vs prior body.
+  if (existing.length >= 160 && incoming.length >= 80 && incoming.length * 2 < existing.length) {
+    return { contentText: existing, preserved: true, incomingLen: incoming.length };
+  }
+  return { contentText: incoming, preserved: false, incomingLen: incoming.length };
+}
+
+function withResolvedContentText(source, rawJson, incomingText, extra = {}, textLimit = 8000) {
+  const resolved = resolveContentTextRefresh(rawJson?.content_text, incomingText, textLimit);
+  return {
+    ...source,
+    raw_json: {
+      ...rawJson,
+      ...extra,
+      content_text: resolved.contentText,
+      fetched_at: new Date().toISOString(),
+      ...(resolved.preserved
+        ? {
+          thin_refresh_preserved: true,
+          thin_refresh_len: resolved.incomingLen,
+        }
+        : {}),
+    },
+  };
+}
+
 export function extractMainText(html, limit = 8000) {
   const $ = cheerio.load(String(html || ""));
   $("script, style, noscript, svg, canvas, iframe, nav, footer, header, form, aside, .ads, .advertisement, [role='navigation'], [role='banner'], [role='contentinfo']").remove();
@@ -977,26 +1014,44 @@ async function trySecondaryPageFallbacks(source, rawJson, options = {}) {
 }
 
 export async function enrichSourceContent(source, options = {}) {
+  const textLimit = options.textLimit || 8000;
   const rawJson = source?.raw_json && typeof source.raw_json === "object"
     ? source.raw_json
     : {};
   if (isContentCacheFresh(rawJson, options)) {
-    const cachedText = cleanText(rawJson.content_text, options.textLimit || 8000);
+    const cachedText = cleanText(rawJson.content_text, textLimit);
     return { ...source, raw_json: { ...rawJson, content_text: cachedText } };
   }
 
-  const snippetFallback = () => {
-    const snippet = cleanText(source?.snippet || rawJson?.snippet || "", options.textLimit || 8000);
-    if (snippet.length < 80) return null;
+  const preferIncomingOrPrior = (incomingText, extra = {}) => (
+    withResolvedContentText(source, rawJson, incomingText, extra, textLimit)
+  );
+
+  const resolveFetchedSource = (fetched) => {
+    if (!fetched?.raw_json?.content_text) return null;
+    const incoming = cleanText(fetched.raw_json.content_text, textLimit);
+    if (incoming.length < 80) return null;
+    const resolved = resolveContentTextRefresh(rawJson.content_text, incoming, textLimit);
     return {
-      ...source,
+      ...fetched,
       raw_json: {
-        ...rawJson,
-        content_text: snippet,
+        ...fetched.raw_json,
+        content_text: resolved.contentText,
         fetched_at: new Date().toISOString(),
-        fetch_provider: "snippet_fallback",
+        ...(resolved.preserved
+          ? {
+            thin_refresh_preserved: true,
+            thin_refresh_len: resolved.incomingLen,
+          }
+          : {}),
       },
     };
+  };
+
+  const snippetFallback = () => {
+    const snippet = cleanText(source?.snippet || rawJson?.snippet || "", textLimit);
+    if (snippet.length < 80) return null;
+    return preferIncomingOrPrior(snippet, { fetch_provider: "snippet_fallback" });
   };
 
   const videoId = youtubeVideoId(source?.url);
@@ -1017,43 +1072,32 @@ export async function enrichSourceContent(source, options = {}) {
       }
       const metadata = await fetchYouTubeMetadata(source.url, options);
       const transcript = await fetchYouTubeTranscript(videoId, options);
-      const transcriptText = cleanText(transcript || "", options.textLimit || 8000);
+      const transcriptText = cleanText(transcript || "", textLimit);
+      const resolved = preferIncomingOrPrior(transcriptText, {
+        ...metadata,
+        youtube_video_id: videoId,
+        transcript_fetched: Boolean(transcriptText),
+        fetch_provider: "youtube",
+      });
       return {
-        ...source,
+        ...resolved,
         title: metadata.video_title || source.title,
-        raw_json: {
-          ...rawJson,
-          ...metadata,
-          youtube_video_id: videoId,
-          content_text: transcriptText,
-          transcript_fetched: Boolean(transcriptText),
-          fetched_at: new Date().toISOString(),
-          fetch_provider: "youtube",
-        },
       };
     }
 
     const viaReddit = await tryRedditJsonFetch(source, rawJson, options);
-    if (viaReddit?.raw_json?.content_text
-      && cleanText(viaReddit.raw_json.content_text).length >= 80) {
-      return viaReddit;
-    }
+    const redditResolved = resolveFetchedSource(viaReddit);
+    if (redditResolved) return redditResolved;
 
     const response = await fetchWithLimits(source.url, options);
-    const contentText = extractMainText(response.body, options.textLimit || 8000);
+    const contentText = extractMainText(response.body, textLimit);
     if (contentText.length >= 80) {
-      return {
-        ...source,
-        raw_json: {
-          ...rawJson,
-          content_text: contentText,
-          content_type: response.contentType,
-          final_url: response.finalUrl,
-          fetched_at: new Date().toISOString(),
-          fetch_provider: "local",
-          fetch_error: undefined,
-        },
-      };
+      return preferIncomingOrPrior(contentText, {
+        content_type: response.contentType,
+        final_url: response.finalUrl,
+        fetch_provider: "local",
+        fetch_error: undefined,
+      });
     }
 
     const viaSecondary = await trySecondaryPageFallbacks(source, {
@@ -1062,28 +1106,20 @@ export async function enrichSourceContent(source, options = {}) {
       final_url: response.finalUrl,
       local_content_text: contentText || undefined,
     }, options);
-    if (viaSecondary?.raw_json?.content_text
-      && cleanText(viaSecondary.raw_json.content_text).length >= 80) {
-      return viaSecondary;
-    }
+    const secondaryResolved = resolveFetchedSource(viaSecondary);
+    if (secondaryResolved) return secondaryResolved;
 
     if (!contentText) {
       const fallback = snippetFallback();
       if (fallback) return fallback;
       throw new Error("no readable page text");
     }
-    return {
-      ...source,
-      raw_json: {
-        ...rawJson,
-        content_text: contentText,
-        content_type: response.contentType,
-        final_url: response.finalUrl,
-        fetched_at: new Date().toISOString(),
-        fetch_provider: "local",
-        fetch_error: undefined,
-      },
-    };
+    return preferIncomingOrPrior(contentText, {
+      content_type: response.contentType,
+      final_url: response.finalUrl,
+      fetch_provider: "local",
+      fetch_error: undefined,
+    });
   } catch (error) {
     const msg = cleanText(error?.message || error, 500);
     if (isPermanentFetchError(msg)) {
@@ -1101,10 +1137,8 @@ export async function enrichSourceContent(source, options = {}) {
       ...rawJson,
       local_fetch_error: msg,
     }, options);
-    if (viaSecondary?.raw_json?.content_text
-      && cleanText(viaSecondary.raw_json.content_text).length >= 80) {
-      return viaSecondary;
-    }
+    const secondaryResolved = resolveFetchedSource(viaSecondary);
+    if (secondaryResolved) return secondaryResolved;
 
     return snippetFallback() || {
       ...source,
