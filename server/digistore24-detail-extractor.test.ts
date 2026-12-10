@@ -3,6 +3,7 @@ import {
   extractDigistore24Detail,
   extractBuyerPriceFromVendorMaterials,
   extractShortBuyerPrice,
+  isBuyerCheckoutAffiliateLink,
   isMarketplaceBrandName,
   needsDigistoreNameRefresh,
   isAffiliateCommissionTitle,
@@ -207,5 +208,29 @@ describe("digistore24 detail extractor", () => {
         },
       ]),
     ).toBeNull();
+  });
+
+  it("accepts checkout/promolink CTAs and rejects marketplace portal URLs", () => {
+    expect(
+      isBuyerCheckoutAffiliateLink(
+        "https://www.checkout-ds24.com/redir/123456/UnlovedProducts/apf_123456",
+      ),
+    ).toBe(true);
+    expect(
+      isBuyerCheckoutAffiliateLink(
+        "https://www.digistore24.com/redir/123456/UnlovedProducts",
+      ),
+    ).toBe(true);
+    expect(isBuyerCheckoutAffiliateLink("")).toBe(false);
+    expect(
+      isBuyerCheckoutAffiliateLink(
+        "https://www.digistore24-app.com/app/en/affiliate/account/marketplace/all/detail/123456",
+      ),
+    ).toBe(false);
+    expect(
+      isBuyerCheckoutAffiliateLink(
+        "https://www.digistore24.com/affiliate/account/marketplace/health/detail/123456",
+      ),
+    ).toBe(false);
   });
 });

@@ -4,8 +4,13 @@ import path from "node:path";
 import crypto from "node:crypto";
 import mysql from "mysql2/promise";
 import { chromium } from "playwright";
-import { ensureTableExists } from "./apf-db-helpers.mjs";
-import { extractDigistore24Detail, resolveProductName, resolveProductCategory } from "./digistore24-detail-extractor.mjs";
+import { ensureTableExists, upsertAffiliateLink } from "./apf-db-helpers.mjs";
+import {
+  extractDigistore24Detail,
+  isBuyerCheckoutAffiliateLink,
+  resolveProductName,
+  resolveProductCategory,
+} from "./digistore24-detail-extractor.mjs";
 
 function loadEnv(file = ".env") {
   if (!fs.existsSync(file)) return;
@@ -182,28 +187,21 @@ async function upsertProduct(conn, item, userId) {
     productId = result.insertId;
   }
 
-  await conn.query(`
-    INSERT INTO product_affiliate_links
-    (product_id, provider, affiliate_nickname, vendor_nickname, platform_product_id, affiliate_url, campaign_key, status, notes)
-    VALUES (?, 'digistore24', ?, ?, ?, ?, ?, ?, ?)
-    ON DUPLICATE KEY UPDATE
-      vendor_nickname=VALUES(vendor_nickname),
-      platform_product_id=VALUES(platform_product_id),
-      affiliate_url=VALUES(affiliate_url),
-      campaign_key=VALUES(campaign_key),
-      status=VALUES(status),
-      notes=VALUES(notes),
-      updated_at=NOW()
-  `, [
-    productId,
-    DIGISTORE24_ID,
-    item.vendor || "",
-    platformProductId,
-    affiliateLink || item.detailUrl || "",
-    `apf_${platformProductId}`.slice(0, 80),
-    status,
-    status === "approved" ? "Collected affiliate/promolink from logged-in Digistore24 browser session" : "Collected marketplace product; approval/promolink still needed"
-  ]);
+  // Only persist real checkout/promolinks. A marketplace re-scrape without a
+  // promolink must not overwrite an approved row with detailUrl/needs_approval.
+  if (isBuyerCheckoutAffiliateLink(affiliateLink)) {
+    await upsertAffiliateLink(conn, {
+      productId,
+      provider: "digistore24",
+      affiliateNickname: DIGISTORE24_ID,
+      vendorNickname: item.vendor || "",
+      platformProductId,
+      affiliateUrl: affiliateLink,
+      campaignKey: `apf_${platformProductId}`.slice(0, 80),
+      status: "approved",
+      notes: "Collected affiliate/promolink from logged-in Digistore24 browser session",
+    });
+  }
 
   await queueReview(conn, productId);
 
