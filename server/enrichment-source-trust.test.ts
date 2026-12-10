@@ -172,6 +172,23 @@ describe("enrichment source trust", () => {
     ).toEqual(["NitroMax"]);
   });
 
+  it("does not wipe brief rivals when the allowlist is empty", () => {
+    expect(
+      normalizeSuggestedCompetitors(
+        { name: "CircO2", vendor: "Acme" },
+        ["NitroMax Boost", "PureWell Filter"],
+        [],
+      ),
+    ).toEqual(["NitroMax Boost", "PureWell Filter"]);
+    expect(
+      normalizeSuggestedCompetitors(
+        { name: "CircO2", vendor: "Acme" },
+        ["NitroMax Boost"],
+        null,
+      ),
+    ).toEqual(["NitroMax Boost"]);
+  });
+
   it("extracts competitor names from vs titles", () => {
     expect(
       extractCompetitorNamesFromText("CircO2 vs NitroMax: which nitric oxide booster?", { name: "CircO2" }),
