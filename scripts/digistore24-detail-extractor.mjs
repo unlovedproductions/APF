@@ -12,6 +12,19 @@ export function isMarketplaceBrandName(value) {
   return false;
 }
 
+/** True for a real checkout/promolink CTA — never marketplace portal/detail URLs. */
+export function isBuyerCheckoutAffiliateLink(url) {
+  const link = clean(url, 2000);
+  if (!link) return false;
+  if (/digistore24-app\.com\/app\//i.test(link)) return false;
+  if (/\/affiliate\/account\/marketplace\//i.test(link)) return false;
+  return (
+    /checkout-ds24\.com\/redir/i.test(link) ||
+    /[?&#]aff=/i.test(link) ||
+    /digistore24\.com\/redir/i.test(link)
+  );
+}
+
 const MARKETPLACE_CATEGORY_RE =
   /^(digistore24?(\s+marketplace)?|marketplace|digistore)$/i;
 const TITLE_NICHE_RE =
