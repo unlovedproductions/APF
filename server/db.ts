@@ -129,6 +129,19 @@ export async function getActiveApiCredential(userId: number, platform: string) {
 
 const UPSERT_BATCH_SIZE = 100;
 
+/**
+ * Preserve a stored buyer/affiliate CTA when a catalog refresh omits the link.
+ * Empty/whitespace incoming must not wipe a previously saved affiliateLink.
+ */
+export function resolveAffiliateLinkForUpsert(
+  incoming: unknown,
+  existing: unknown,
+): string {
+  const next = String(incoming ?? "").trim();
+  if (next) return next;
+  return String(existing ?? "").trim();
+}
+
 function mapProductRow(userId: number, platform: string, product: any) {
   return {
     userId,
@@ -146,7 +159,8 @@ function mapProductRow(userId: number, platform: string, product: any) {
     conversionRate: product.conversionRate,
     cartValue: product.cartValue,
     commissionType: product.commissionType,
-    affiliateLink: product.affiliateLink,
+    affiliateLink:
+      product.affiliateLink != null ? String(product.affiliateLink).trim() : "",
     hiddenGemScore: product.hiddenGemScore || "0",
     scoreComponents: product.scoreComponents ? JSON.stringify(product.scoreComponents) : null,
     platformCreatedAt: product.platformCreatedAt,
@@ -179,7 +193,8 @@ export async function upsertProducts(userId: number, platform: string, productsD
           conversionRate: sql`values(${products.conversionRate})`,
           cartValue: sql`values(${products.cartValue})`,
           commissionType: sql`values(${products.commissionType})`,
-          affiliateLink: sql`values(${products.affiliateLink})`,
+          // Keep prior CTA when feed omits buyUrl / deep link on re-refresh.
+          affiliateLink: sql`COALESCE(NULLIF(TRIM(values(${products.affiliateLink})), ''), ${products.affiliateLink})`,
           platformCreatedAt: sql`values(${products.platformCreatedAt})`,
           hiddenGemScore: sql`values(${products.hiddenGemScore})`,
           scoreComponents: sql`values(${products.scoreComponents})`,
