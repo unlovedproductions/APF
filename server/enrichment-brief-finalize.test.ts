@@ -8,6 +8,7 @@ import {
   sanitizeNarrativeString,
   serverEvidenceCoverage,
   shouldForceDegraded,
+  shouldPreservePriorCompleteBrief,
 } from "../scripts/enrichment-brief-finalize.mjs";
 
 describe("enrichment brief finalize", () => {
@@ -415,5 +416,35 @@ describe("enrichment brief finalize", () => {
     );
     expect(brief.price_comparison).toContain("CircO2 $49.95");
     expect(brief.price_comparison).not.toMatch(/Invented rival/);
+  });
+
+  it("preserves prior complete briefs against complete_degraded refreshes", () => {
+    expect(
+      shouldPreservePriorCompleteBrief(
+        "complete",
+        "Buyers report solid refund terms and clear dosage instructions.",
+        "complete_degraded",
+      ),
+    ).toBe(true);
+    expect(
+      shouldPreservePriorCompleteBrief("complete", "   ", "complete_degraded"),
+    ).toBe(false);
+    expect(
+      shouldPreservePriorCompleteBrief(
+        "complete_degraded",
+        "Thin fallback brief",
+        "complete_degraded",
+      ),
+    ).toBe(false);
+    expect(
+      shouldPreservePriorCompleteBrief(
+        "complete",
+        "Buyers report solid refund terms and clear dosage instructions.",
+        "complete",
+      ),
+    ).toBe(false);
+    expect(
+      shouldPreservePriorCompleteBrief(undefined, undefined, "complete_degraded"),
+    ).toBe(false);
   });
 });
