@@ -45,6 +45,7 @@ import {
   finalizeBrief,
   sanitizeJobErrorMessage,
   shouldForceDegraded,
+  shouldPreservePriorCompleteBrief,
 } from "./enrichment-brief-finalize.mjs";
 import {
   enrichSourceContent,
@@ -1215,6 +1216,28 @@ async function saveBrief(conn, product, brief, sourceCount, enrichmentStatus = "
   if (!validateBriefShape(brief)) {
     throw new Error(`Brief validation failed for product ${product.id}`);
   }
+  if (enrichmentStatus === "complete_degraded") {
+    const [priorRows] = await conn.query(
+      `SELECT enrichment_status, review_summary
+       FROM product_review_briefs
+       WHERE product_id=?
+       LIMIT 1`,
+      [product.id],
+    );
+    const prior = priorRows?.[0];
+    if (
+      shouldPreservePriorCompleteBrief(
+        prior?.enrichment_status,
+        prior?.review_summary,
+        enrichmentStatus,
+      )
+    ) {
+      console.warn(
+        `[${product.name || product.id}] refusing complete_degraded overwrite of prior complete brief`,
+      );
+      return { preserved: true };
+    }
+  }
   await conn.query(`
     INSERT INTO product_review_briefs
     (product_id, enrichment_status, review_summary, positive_signals, negative_signals,
@@ -1273,6 +1296,7 @@ async function saveBrief(conn, product, brief, sourceCount, enrichmentStatus = "
     sourceCount,
     Number(brief.confidence_score || Math.min(95, 40 + sourceCount * 3))
   ]);
+  return { preserved: false };
 }
 
 async function rescoreProductAfterEnrichment(conn, product, sourceCount, confidenceScore, vendorTrustScore = null) {

@@ -303,6 +303,20 @@ export function shouldForceDegraded(options = {}, coverage = {}) {
   );
 }
 
+/**
+ * True when a complete_degraded refresh must not overwrite a prior complete brief.
+ * TTL / failed-source re-enrich otherwise wipes rich review_summary and signals.
+ */
+export function shouldPreservePriorCompleteBrief(
+  priorStatus,
+  priorSummary,
+  incomingStatus,
+) {
+  if (String(incomingStatus || "") !== "complete_degraded") return false;
+  if (String(priorStatus || "") !== "complete") return false;
+  return Boolean(String(priorSummary || "").trim());
+}
+
 /** Redact secrets and truncate provider bodies before persisting job errors. */
 export function sanitizeJobErrorMessage(err, limit = 500) {
   let msg = String(err?.message || err || "unknown error").replace(/\s+/g, " ").trim();
